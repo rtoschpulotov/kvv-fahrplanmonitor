@@ -1,0 +1,219 @@
+// Kennzahlen des KVV-Fahrplanmonitors in DAX (Phase 6).
+// Autor: Rustam T.
+//
+// Diese Datei ist die Quelle der Kennzahlen. In Power BI lege ich jede davon
+// in der Tabelle "_Kennzahlen" an (Anleitung Schritt 4) und kopiere den Text
+// von hier. Die .pbix ist eine Binärdatei, in Git sieht man darin keine
+// Änderung. Hier schon.
+//
+// Grundsatz (E19): DAX rechnet nur Summen, Quoten und Vergleiche. Was eine
+// Abfahrt ist, welcher Tag ein Betriebstag ist und was sich zwischen zwei
+// Ständen geändert hat, steht in Python und SQL. Jede Zahl im Bericht lässt
+// sich dadurch mit einer SQL-Abfrage auf das Schema bi nachprüfen
+// (dashboard/gegenpruefung.sql).
+//
+// Stand: Die Seiten mit Abfahrten tragen einen Seitenfilter
+// dim_stand[rolle] = "aktuell". Die Kennzahlen unten zählen also, was
+// gefiltert ist. Nur "Veränderung zum vorherigen Stand" setzt den
+// Standfilter bewusst selbst.
+
+
+// ============================================================ Abfahrten
+
+// Wie viele Abfahrten im aktuellen Filter liegen. Eine Abfahrt ist ein Halt
+// einer Fahrt an einer Station, an dem man einsteigen kann (E9).
+Abfahrten =
+SUM ( fakt_abfahrten[anzahl] )
+
+
+// Wie viele Kalendertage der Filter umfasst. Gezählt werden nur Tage, für
+// die der Stand überhaupt Daten hat (sein Horizont, E13), nicht alle Tage
+// des Kalenders.
+// Die REMOVEFILTERS sorgen dafür, dass eine Station ohne Abfahrt an einem
+// Tag den Tag trotzdem mitzählt. Sonst hätte eine Station, an der sonntags
+// nichts fährt, weniger Tage und sähe pro Tag besser aus, als sie ist.
+Tage im Zeitraum =
+CALCULATE (
+    DISTINCTCOUNT ( fakt_abfahrten[datum] ),
+    REMOVEFILTERS ( dim_haltestelle ),
+    REMOVEFILTERS ( dim_linie ),
+    REMOVEFILTERS ( dim_gemeinde ),
+    REMOVEFILTERS ( dim_stunde )
+)
+
+
+Abfahrten je Tag =
+DIVIDE ( [Abfahrten], [Tage im Zeitraum] )
+
+
+// Abfahrten je Tag auf 1.000 Einwohner. Nur für das Kerngebiet (E11): In
+// den Randgemeinden fahren auch Busse anderer Verbünde, die im KVV-Feed
+// fehlen. Pro Kopf sähen sie schlechter aus, als sie sind.
+// Zähler und Nenner werden beide auf das Kerngebiet beschränkt und dann
+// geteilt. Bei mehreren Gemeinden ergibt das die Quote der Summe, nicht den
+// Durchschnitt der Gemeindequoten. Eine kleine Gemeinde zählt so nicht
+// genauso viel wie Karlsruhe.
+Abfahrten je 1000 Einwohner =
+VAR abfahrten =
+    CALCULATE ( [Abfahrten je Tag], dim_gemeinde[ist_kerngebiet] = TRUE () )
+VAR einwohner =
+    CALCULATE ( SUM ( dim_gemeinde[einwohner] ), dim_gemeinde[ist_kerngebiet] = TRUE () )
+RETURN
+    DIVIDE ( abfahrten, einwohner ) * 1000
+
+
+// Mittlerer Abstand zwischen zwei Abfahrten an einer Station, in Minuten,
+// über alle Linien und Richtungen (E10). Das ist die Länge des Zeitraums
+// geteilt durch die Abfahrten darin.
+// Zeitraum = gewählte Tage mal gewählte Stunden. Ohne Stundenfilter sind es
+// 24 Stunden je Tag, dann ist auch die Nacht mit drin. Für einen
+// aussagekräftigen Takt auf der Seite also Stunden wählen, etwa 6 bis 20 Uhr.
+// Nur bei genau einer Station, denn ein "mittlerer Takt" über viele
+// Stationen zusammen hat keine Bedeutung.
+// Die erwartete Wartezeit aus E10 ist die bessere Kennzahl, braucht aber die
+// Minuten der Abfahrten. Die stehen nicht im Fakt (Körnung Stunde, E13),
+// deshalb bleibt sie in Python (analyse/bedienqualitaet.py).
+Mittlerer Takt (Min) =
+VAR minuten =
+    [Tage im Zeitraum] * COUNTROWS ( VALUES ( dim_stunde[stunde] ) ) * 60
+RETURN
+    IF (
+        HASONEVALUE ( dim_haltestelle[station_id] ) && [Abfahrten] > 0,
+        DIVIDE ( minuten, [Abfahrten] )
+    )
+
+
+// Veränderung gegenüber dem vorherigen Stand.
+// Verglichen werden nur Tage, die beide Stände abdecken
+// (im_gemeinsamen_horizont). Sonst würde vor allem gemessen, dass der
+// Horizont um einen Tag weitergerückt ist.
+// REMOVEFILTERS ( dim_stand ) hebt den Seitenfilter "aktuell" auf, danach
+// wird jede Seite des Vergleichs ausdrücklich gesetzt.
+Abfahrten aktueller Stand (Vergleich) =
+CALCULATE (
+    [Abfahrten],
+    REMOVEFILTERS ( dim_stand ),
+    dim_stand[rolle] = "aktuell",
+    fakt_abfahrten[im_gemeinsamen_horizont] = TRUE ()
+)
+
+Abfahrten vorheriger Stand (Vergleich) =
+CALCULATE (
+    [Abfahrten],
+    REMOVEFILTERS ( dim_stand ),
+    dim_stand[rolle] = "vorheriger",
+    fakt_abfahrten[im_gemeinsamen_horizont] = TRUE ()
+)
+
+Veränderung zum vorherigen Stand =
+[Abfahrten aktueller Stand (Vergleich)] - [Abfahrten vorheriger Stand (Vergleich)]
+
+Veränderung zum vorherigen Stand % =
+DIVIDE ( [Veränderung zum vorherigen Stand], [Abfahrten vorheriger Stand (Vergleich)] )
+
+
+// ============================================================ Abend und Sonntag
+// Grundlage ist fakt_abend_gemeinde: je Stand, Abend (4 bis 4 Uhr, E11) und
+// Gemeinde des Kerngebiets eine Zeile.
+
+// Letzte Stunde, in der in der Gemeinde noch etwas fährt. Werte über 23
+// liegen nach Mitternacht (25 = 1 Uhr nachts).
+// Über mehrere Abende nehme ich den Median und nicht das Maximum: Freitags
+// und samstags fahren Nachtbusse, und das Maximum über alle Werktage würde
+// für jeden Dienstag die Freitagnacht melden. Der Median zeigt den Abend,
+// den man an einem gewöhnlichen Tag dieses Tagestyps erlebt.
+// Abende ganz ohne Abfahrt haben keine letzte Stunde und fallen aus dem
+// Median heraus. Dafür gibt es "Abende ohne Abfahrt ab 20 Uhr".
+Letzte Abfahrt (Stunde, typisch) =
+MEDIAN ( fakt_abend_gemeinde[letzte_stunde] )
+
+Letzte Abfahrt (Text) =
+VAR h = [Letzte Abfahrt (Stunde, typisch)]
+VAR stunde = MOD ( ROUNDDOWN ( h, 0 ), 24 )
+RETURN
+    IF (
+        ISBLANK ( h ),
+        "keine Abfahrt",
+        FORMAT ( stunde, "00" ) & " Uhr" & IF ( h >= 24, " (nachts)", "" )
+    )
+
+Abende im Zeitraum =
+DISTINCTCOUNT ( fakt_abend_gemeinde[abendtag] )
+
+// An wie vielen der gewählten Abende fährt ab 20 Uhr gar nichts mehr?
+Abende ohne Abfahrt ab 20 Uhr =
+CALCULATE (
+    COUNTROWS ( fakt_abend_gemeinde ),
+    fakt_abend_gemeinde[ohne_abfahrt_ab_20] = TRUE ()
+)
+
+Abfahrten ab 20 Uhr je Abend =
+DIVIDE ( SUM ( fakt_abend_gemeinde[abfahrten_ab_20] ), [Abende im Zeitraum] )
+
+
+// ============================================================ Stabilität
+
+// Anteil der Fahrten, die von einem Stand zum nächsten unverändert bleiben.
+// Summe der unveränderten durch Summe aller Fahrten, nicht Durchschnitt der
+// Linienquoten (Fallstrick aus der Aufgabe). Wird nach einer Linie
+// gefiltert, sind Zähler und Nenner beide nur diese Linie, die Quote stimmt
+// also auch dann.
+Stabilitätsquote =
+1 - DIVIDE ( SUM ( fakt_vergleich_linie[geaendert] ), SUM ( fakt_vergleich_linie[fahrten_alt] ) )
+
+// Dasselbe ohne die großen Fahrplanwechsel (E17). Ein Fahrplanwechsel im
+// Dezember ändert fast alles. Die Frage "wie oft ändert sich unterm Jahr
+// etwas" beantwortet nur die Quote ohne ihn.
+Stabilitätsquote ohne große Wechsel =
+CALCULATE ( [Stabilitätsquote], dim_standpaar[ist_grosser_wechsel] = FALSE () )
+
+Änderungen =
+COUNTROWS ( fakt_aenderung )
+
+// In wie vielen Standpaaren war an der Station mindestens eine Abfahrt
+// betroffen. Das ist die Antwort auf "welche Haltestelle ändert sich am
+// häufigsten", unabhängig davon, ob es eine oder hundert Fahrten waren.
+Standpaare mit Änderung =
+DISTINCTCOUNT ( fakt_aenderung_halt[standpaar_sk] )
+
+Standpaare =
+COUNTROWS ( dim_standpaar )
+
+
+// ============================================================ Kurzfristigkeit
+
+// Wie viele Tage vor der Fahrt die Änderung zuerst im Feed stand. Median,
+// weil die Verteilung schief ist: Viele Änderungen kommen kurz vorher, ein
+// paar Wochen vorher. Der Mittelwert würde von den wenigen frühen nach oben
+// gezogen.
+// Hinweis für den Bericht: Die Sammelläufe kommen 7 bis 8 Stunden später als
+// geplant (siehe README). Der Vorlauf ist dadurch eher zu kurz gemessen.
+Vorlauf Median (Tage) =
+MEDIAN ( fakt_aenderung[vorlauf_tage] )
+
+Anteil kurzfristig (bis Vortag) =
+DIVIDE (
+    CALCULATE ( [Änderungen], fakt_aenderung[vorlauf_tage] <= 1 ),
+    [Änderungen]
+)
+
+
+// ============================================================ Überblick
+
+Stände =
+COUNTROWS ( dim_stand )
+
+Abrufe =
+COUNTROWS ( fakt_abruf )
+
+Abrufe fehlgeschlagen =
+CALCULATE ( [Abrufe], fakt_abruf[status] = "fehler" )
+
+Sammeln seit =
+MIN ( fakt_abruf[datum] )
+
+Archiv (MB) =
+SUM ( dim_stand[groesse_mb] )
+
+Letzter Stand =
+CALCULATE ( MAX ( dim_stand[bezeichnung] ), dim_stand[rolle] = "aktuell" )

@@ -46,6 +46,17 @@ def lies_gemeinden(gpkg: Path) -> gpd.GeoDataFrame:
     return g.rename(columns={"AGS": "ags", "GEN": "gemeinde", "BEZ": "art", "EWZ": "einwohner"})
 
 
+def lies_kreise(gpkg: Path) -> dict[str, str]:
+    """Kreisschlüssel (5 Stellen) -> Name mit Art, etwa "Karlsruhe (Landkreis)".
+
+    Der Name allein reicht nicht: Karlsruhe gibt es als Stadtkreis und als
+    Landkreis, beide heißen in der VG250 "Karlsruhe".
+    """
+    k = gpd.read_file(gpkg, layer="vg250_krs", columns=["AGS", "GEN", "BEZ", "GF"], ignore_geometry=True)
+    k = k[k["GF"] == 4]
+    return {a: f"{g} ({b})" for a, g, b in zip(k["AGS"], k["GEN"], k["BEZ"])}
+
+
 def stationen_mit_koordinaten(stops: pd.DataFrame) -> gpd.GeoDataFrame:
     """Je Station (E9) ein Punkt. Die Koordinate ist die des Stationseintrags."""
     ids = station_je_halt(stops).unique()

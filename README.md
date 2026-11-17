@@ -1,6 +1,6 @@
 # KVV-Fahrplanmonitor
 
-*Entwurf, Stand Phase 5. Wird mit jeder Phase weitergeschrieben.*
+*Entwurf, Stand Phase 6. Wird mit jeder Phase weitergeschrieben.*
 
 ## Worum es geht
 
@@ -23,7 +23,7 @@ Technisch zeigt das Projekt vor allem eines: wie man Daten, die sich über die Z
 | 3 | PostgreSQL-Modell mit SCD2-Dimensionen | fertig |
 | 4 | Diff-Logik zwischen Ständen, Fahrplanstabilität | gebaut, Auswertung vorläufig |
 | 5 | PySpark für das wachsende Archiv | fertig, Pandas bleibt Standard (E18) |
-| 6 | Power-BI-Dashboard | offen |
+| 6 | Power-BI-Dashboard | Datenmodell fertig, Berichtsseiten im Bau |
 
 ## Wie das Sammeln funktioniert
 
@@ -203,6 +203,12 @@ Ohne `make` sind es die Befehle aus dem Makefile, zum Beispiel `docker compose r
 
 **Dasselbe Ergebnis ist bewiesen, nicht angenommen.** `spark/vergleich.py` vergleicht die Ergebnisse beider Varianten für drei Standpaare ohne Toleranz, `tests/test_spark.py` dasselbe auf konstruierten Mini-Ständen. Auf dem Weg dahin sind zwei kleine Fehler in der Pandas-Variante aus Phase 4 aufgefallen und behoben worden.
 
+## Dashboard
+
+Das Dashboard in Power BI liest nur das Schema `bi` in PostgreSQL (`sql/11_bi.sql`): sieben Dimensionen und sechs Faktentabellen, alles als Sichten auf das Sternschema. Fachlogik bleibt in Python und SQL, DAX rechnet nur Summen, Quoten und Vergleiche. Jede Zahl im Bericht lässt sich so mit einer SQL-Abfrage nachprüfen. Power BI bekommt die Abfahrten nur für den aktuellen und den vorherigen Stand, damit das Modell nicht mit jedem Stand um 660.000 Zeilen wächst. Begründung in E19, Aufbau und Bauanleitung in [dashboard/README.md](dashboard/README.md), alle Kennzahlen als Text in [dashboard/kennzahlen.dax](dashboard/kennzahlen.dax).
+
+Die Gemeindeflächen für die Karte liegen als TopoJSON im Repo (57 Gemeinden des Kerngebiets, 37 KB), erzeugt aus der VG250 mit `python dashboard/karte.py`.
+
 ## Projektstruktur
 
 ```
@@ -212,10 +218,11 @@ data/           Snapshot-Register
 sql/            Sternschema, SCD2, Prüfabfragen für PostgreSQL
 laden/          Stände und Änderungen in PostgreSQL laden
 spark/          PySpark: Dockerfile, Parquet, Abfahrten, Vergleich, JDBC-Laden, Messung
+dashboard/      Power BI: Bericht, DAX-Kennzahlen, Karte, Bauanleitung, Gegenprüfung
 data/parquet/   Stände als Parquet (nicht im Git, jederzeit aus data/raw neu erzeugbar)
 analyse/        Python-Module: GTFS lesen, Betriebstage, Bedienqualität, Gemeinden, Standvergleich
 notebooks/      Auswertungen mit Grafiken (Ebene 1 und 2)
-tests/          pytest für Betriebstag-Logik, Kennzahlen, SCD2, Standvergleich und Spark
+tests/          pytest für Betriebstag-Logik, Kennzahlen, SCD2, Standvergleich, Spark und Berichtssichten
 docs/           Entscheidungsprotokoll, Befunde, Grafiken
 ```
 

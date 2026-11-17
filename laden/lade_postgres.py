@@ -100,7 +100,7 @@ def spiele_schema_ein(conn: psycopg.Connection, ordner: Path = SQL_ORDNER) -> No
 
 def schema_fehlt(conn: psycopg.Connection) -> bool:
     # Die zuletzt angelegte Sicht. Fehlt sie, ist mindestens eine Datei neu.
-    return conn.execute("SELECT to_regclass('v_pruefung_standfolge') IS NULL").fetchone()[0]
+    return conn.execute("SELECT to_regclass('bi.fakt_abruf') IS NULL").fetchone()[0]
 
 
 # ---------------------------------------------------------------- Stände finden
@@ -289,13 +289,49 @@ def markiere_in_mongo(conn: psycopg.Connection) -> None:
               "Der nächste Lauf holt das nach.")
 
 
-def lies_gemeinden_datei():
-    from gemeinden import lies_gemeinden
+def gemeinden_gpkg() -> Path:
     pfad = Path(os.environ.get("KVV_GEODATEN", STANDARD_GEODATEN))
     gpkg = pfad if pfad.suffix == ".gpkg" else next(pfad.rglob("*.gpkg"), None)
     if gpkg is None or not gpkg.exists():
         raise SystemExit(f"Gemeindegrenzen nicht gefunden unter {pfad}. Siehe README, Abschnitt Daten und Lizenz.")
-    return lies_gemeinden(gpkg)
+    return gpkg
+
+
+def lies_gemeinden_datei():
+    from gemeinden import lies_gemeinden
+    return lies_gemeinden(gemeinden_gpkg())
+
+
+def lade_gemeinden(conn: psycopg.Connection, gemeinden) -> int:
+    """Name, Kreis und Einwohner jeder Gemeinde nach ref_gemeinde (Phase 6).
+
+    Power BI braucht die Einwohner für "Abfahrten je 1.000 Einwohner", und
+    die Gemeinde soll dort eine eigene Dimension sein (E19). Die Tabelle wird
+    jedes Mal ganz ersetzt, in einer Transaktion. Sie hat nur ein paar
+    tausend Zeilen, und so gibt es keinen Fall "alte und neue Einwohnerzahl
+    gemischt", wenn eine neue VG250 erscheint.
+
+    Die Fläche rechne ich aus der Geometrie. Die liegt in ETRS89 / UTM 32N,
+    also in Metern, und area ist damit Quadratmeter.
+    """
+    from gemeinden import KERNGEBIET, lies_kreise
+    kreise = lies_kreise(gemeinden_gpkg())
+    zeilen = [
+        (g.ags, g.gemeinde, g.art, g.kreis, kreise.get(g.kreis, g.kreis), int(g.einwohner),
+         round(g.geometry.area / 1e6, 2), g.kreis in KERNGEBIET)
+        for g in gemeinden.itertuples()
+    ]
+    with conn.transaction():
+        conn.execute("TRUNCATE ref_gemeinde")
+        with conn.cursor() as cur:
+            with cur.copy("COPY ref_gemeinde (ags, gemeinde, art, kreis_ags, kreis, einwohner, flaeche_km2, ist_kerngebiet) FROM STDIN") as copy:
+                for z in zeilen:
+                    copy.write_row(z)
+    return len(zeilen)
+
+
+def gemeinden_fehlen(conn: psycopg.Connection) -> bool:
+    return conn.execute("SELECT NOT EXISTS (SELECT 1 FROM ref_gemeinde)").fetchone()[0]
 
 
 def main() -> int:
@@ -328,7 +364,9 @@ def main() -> int:
                                  + "\n  ".join(fehlend))
 
             print(f"{len(staende) - len(offen)} Stände schon geladen, {len(offen)} offen")
-            gemeinden = lies_gemeinden_datei() if offen else None
+            gemeinden = lies_gemeinden_datei() if offen or gemeinden_fehlen(conn) else None
+            if gemeinden is not None:
+                print(f"Gemeinden: {lade_gemeinden(conn, gemeinden)} nach ref_gemeinde")
             for s in offen:
                 start = time.time()
                 info = lade_stand(conn, s, gemeinden, args.horizont)

@@ -12,6 +12,7 @@ unberührt.
 """
 
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -45,7 +46,26 @@ def db():
     conn.execute(f"CREATE SCHEMA {schema}")
     conn.execute(f"SET search_path TO {schema}")
     for datei in sorted((REPO / "sql").glob("[0-9][0-9]_*.sql")):
-        conn.execute(datei.read_text(encoding="utf-8"))
+        conn.execute(nur_fuer_test(datei.read_text(encoding="utf-8"), schema))
     yield conn
+    conn.execute(f"DROP SCHEMA IF EXISTS {schema}_bi CASCADE")
     conn.execute(f"DROP SCHEMA {schema} CASCADE")
     conn.close()
+
+
+def nur_fuer_test(sql: str, schema: str) -> str:
+    """Lenkt das Berichtsschema bi auf ein eigenes Testschema um (Phase 6).
+
+    sql/11_bi.sql legt seine Sichten ausdrücklich im Schema bi an und baut es
+    dabei neu (DROP SCHEMA bi CASCADE). Liefe das unverändert im Test, würde
+    es die echten Berichtssichten löschen und durch Sichten auf die
+    Testtabellen ersetzen. Deshalb heißt bi im Test <testschema>_bi.
+    "Power BI" in Kommentaren bleibt unberührt, weil groß geschrieben.
+    """
+    return re.sub(r"\bbi\b", f"{schema}_bi", sql)
+
+
+@pytest.fixture
+def bi(db) -> str:
+    """Name des Berichtsschemas im Test, etwa test_1a2b3c4d_bi."""
+    return db.execute("SELECT current_schema()").fetchone()[0] + "_bi"

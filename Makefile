@@ -1,7 +1,7 @@
 # Die Befehle, die ich am häufigsten brauche.
 # Autor: Rustam T.
 
-.PHONY: start stopp status installieren landing abfrage test profil laden pruefen aenderungen messen spark-bauen parquet spark-vergleich spark-aenderungen spark-messen
+.PHONY: start stopp status installieren landing abfrage test profil laden pruefen aenderungen messen spark-bauen parquet spark-vergleich spark-aenderungen spark-messen karte gegenpruefung
 
 start:
 	docker compose up -d
@@ -69,3 +69,12 @@ spark-aenderungen:
 
 spark-messen:
 	docker compose run --rm spark python3 spark/messung_spark.py
+
+# Phase 6: Gemeindeflächen als TopoJSON für die Formenkarte in Power BI.
+# Nur nötig, wenn eine neue VG250 erscheint. Die Datei liegt im Repo.
+karte:
+	python dashboard/karte.py
+
+# Phase 6: drei Zahlen aus dem Dashboard mit SQL nachrechnen
+gegenpruefung:
+	docker compose exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"' < dashboard/gegenpruefung.sql
